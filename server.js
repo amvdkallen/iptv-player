@@ -26,6 +26,7 @@ const CACHE_DIR = path.join(path.dirname(CONFIG), '.cache');
 const PUBLIC = path.join(ROOT, 'public');
 const UA = process.env.IPTV_UA || 'IPTVSmartersPlayer';
 const MEM_TTL = 15 * 60 * 1000;
+const SESSION_MS = 90 * 24 * 3600 * 1000; // sessie op een ander apparaat: 90 dagen
 const DISK_STALE = 6 * 60 * 60 * 1000;
 
 const VENDOR = {
@@ -42,6 +43,8 @@ const MIME = {
 let cfg = readJson(CONFIG);
 let settings = { lan: false, pin: '', castKey: '', sessions: [], ...(readJson(SETTINGS) || {}) };
 if (!settings.castKey) { settings.castKey = crypto.randomBytes(16).toString('hex'); saveSettings(); }
+if (!settings.proxySecret) { settings.proxySecret = crypto.randomBytes(32).toString('hex'); saveSettings(); }
+settings.sessions = (settings.sessions || []).filter((x) => x && typeof x === 'object' && Date.now() - x.at < SESSION_MS);
 let m3uCache = null;
 const mem = new Map();
 
@@ -72,8 +75,33 @@ function cookie(req, name) {
   const m = (req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
   return m ? m[1] : null;
 }
-const hasSession = (req) => { const s = cookie(req, 'iptv_s'); return !!s && settings.sessions.includes(s); };
-const pinFails = [];
+const hasSession = (req) => {
+  const s = cookie(req, 'iptv_s');
+  return !!s && settings.sessions.some((x) => x.id === s && Date.now() - x.at < SESSION_MS);
+};
+const safeEqual = (a, b) => {
+  const h = (v) => crypto.createHash('sha256').update(String(v)).digest();
+  return crypto.timingSafeEqual(h(a), h(b));
+};
+// Pincode: na elke 5 foute pogingen een blokkade die steeds verdubbelt (1, 2, 4 … max 60 min)
+const pinGuard = { fails: 0, lockedUntil: 0, lockMin: 1 };
+
+// Alleen verzoeken aan deze Mac zelf (tegen DNS-rebinding): Host moet een eigen adres zijn
+function ownHosts() {
+  const h = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4') h.add(a.address);
+  const name = os.hostname().toLowerCase();
+  h.add(name); h.add(name.replace(/\.local$/, '') + '.local');
+  return h;
+}
+function hostOk(hostHeader) {
+  if (!hostHeader) return false;
+  let u; try { u = new URL('http://' + hostHeader); } catch { return false; }
+  if (u.port && Number(u.port) !== PORT) return false;
+  return ownHosts().has(u.hostname.toLowerCase());
+}
+// Proxy-links worden ondertekend; de proxy haalt alleen op wat deze server zelf heeft uitgedeeld
+const sign = (u) => crypto.createHmac('sha256', settings.proxySecret).update(u).digest('hex').slice(0, 32);
 
 // ---------- upstream ----------
 async function upstream(url, opts = {}) {
@@ -275,13 +303,20 @@ async function handleApi(req, res, url) {
 
   if (p === '/api/pin' && req.method === 'POST') {
     const now = Date.now();
-    while (pinFails.length && now - pinFails[0] > 60000) pinFails.shift();
-    if (pinFails.length >= 5) throw httpErr(429, 'Te veel pogingen, wacht een minuut');
+    if (now < pinGuard.lockedUntil) throw httpErr(429, `Te veel pogingen, probeer het over ${Math.ceil((pinGuard.lockedUntil - now) / 60000)} min opnieuw`);
     const { pin } = await readBody(req);
-    if (!settings.pin || String(pin) !== settings.pin) { pinFails.push(now); throw httpErr(401, 'Onjuiste pincode'); }
+    if (!settings.pin || !safeEqual(String(pin), settings.pin)) {
+      if (++pinGuard.fails % 5 === 0) {
+        pinGuard.lockedUntil = now + pinGuard.lockMin * 60000;
+        pinGuard.lockMin = Math.min(60, pinGuard.lockMin * 2);
+        console.warn(`Pincode: ${pinGuard.fails} foute pogingen, geblokkeerd tot ${new Date(pinGuard.lockedUntil).toLocaleTimeString('nl-NL')}`);
+      }
+      throw httpErr(401, 'Onjuiste pincode');
+    }
+    Object.assign(pinGuard, { fails: 0, lockedUntil: 0, lockMin: 1 });
     const s = crypto.randomBytes(24).toString('hex');
-    settings.sessions = [...settings.sessions.slice(-19), s]; saveSettings();
-    res.setHeader('Set-Cookie', `iptv_s=${s}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`);
+    settings.sessions = [...settings.sessions.slice(-19), { id: s, at: now }]; saveSettings();
+    res.setHeader('Set-Cookie', `iptv_s=${s}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
     return json(res, { ok: true });
   }
 
@@ -408,7 +443,7 @@ async function handleApi(req, res, url) {
 }
 
 // ---------- streams ----------
-function proxyLink(abs, key) { return '/proxy?u=' + encodeURIComponent(abs) + (key ? '&k=' + key : ''); }
+function proxyLink(abs, key) { return '/proxy?u=' + encodeURIComponent(abs) + '&s=' + sign(abs) + (key ? '&k=' + key : ''); }
 function rewritePlaylist(text, base, key) {
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
@@ -420,7 +455,7 @@ function rewritePlaylist(text, base, key) {
 const isPlaylist = (r, u) => /mpegurl/i.test(r.headers.get('content-type') || '') || /\.m3u8(\?|$)/i.test(u);
 
 function corsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Origin', '*'); // alleen gezet bij een geldige castsleutel
   res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
 }
@@ -478,8 +513,9 @@ async function handlePlay(req, res, url) {
 
 async function handleProxy(req, res, url) {
   if (!cfg) throw httpErr(401, 'Niet ingelogd');
-  const u = url.searchParams.get('u');
+  const u = url.searchParams.get('u'), sig = url.searchParams.get('s') || '';
   if (!u || !/^https?:\/\//i.test(u)) throw httpErr(400, 'Ongeldige URL');
+  if (!safeEqual(sig, sign(u))) throw httpErr(403, 'Ongeldige proxy-link');
   return pipeUpstream(req, res, u);
 }
 
@@ -507,13 +543,24 @@ function serveStatic(res, file) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const isStream = url.pathname.startsWith('/play/') || url.pathname === '/proxy';
+  const keyOk = isStream && safeEqual(url.searchParams.get('k') || '', settings.castKey);
   try {
-    if (isStream) corsHeaders(res);
-    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    // 1. Host-header: alleen eigen adressen (DNS-rebinding)
+    if (!hostOk(req.headers.host)) { res.writeHead(421, { 'Content-Type': 'text/plain' }); return res.end('Onbekende host'); }
+    // 2. Verzoeken vanaf andere websites weigeren (CSRF, uitlezen van streams); cast-apparaten met sleutel mogen wel
+    const origin = req.headers.origin;
+    const crossSite = (origin && origin !== 'null' && !hostOk(origin.replace(/^https?:\/\//, ''))) || origin === 'null'
+      || req.headers['sec-fetch-site'] === 'cross-site';
+    if (crossSite && !keyOk) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('Verzoek van een andere website geweigerd'); }
+    if (keyOk) corsHeaders(res);
+    if (req.method === 'OPTIONS') { res.writeHead(keyOk ? 204 : 403); return res.end(); }
+    // 3. Wijzigende API-verzoeken alleen als JSON (dwingt een CORS-preflight af)
+    if (req.method === 'POST' && !/^application\/json\b/i.test(req.headers['content-type'] || '')) {
+      res.writeHead(415, { 'Content-Type': 'text/plain' }); return res.end('Alleen JSON');
+    }
 
     // Toegang van buiten deze Mac: streams met castsleutel, of thuisnetwerk aan (pincode voor de rest)
     if (!isLocal(req)) {
-      const keyOk = isStream && url.searchParams.get('k') === settings.castKey;
       if (!keyOk) {
         if (!settings.lan) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Delen op het thuisnetwerk staat uit.'); }
         if (isStream && !hasSession(req)) throw httpErr(401, 'Pincode nodig');

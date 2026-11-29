@@ -78,6 +78,9 @@ Uitloggen verwijdert dat bestand.
 - Cast-apparaten krijgen een geheime sleutel in de stream-link (`settings.json`). Zonder sleutel of pincode
   weigert de server verzoeken van buiten deze Mac.
 - Je abonnement staat 1 stream tegelijk toe: casten stopt daarom het afspelen op de Mac.
+- Beveiliging: de server accepteert alleen verzoeken aan zijn eigen adressen (tegen DNS-rebinding),
+  weigert verzoeken van andere websites (CSRF), de proxy haalt alleen ondertekende links op, en na
+  herhaald foute pincodes volgt een steeds langere blokkade.
 
 ## Hoe het werkt
 
