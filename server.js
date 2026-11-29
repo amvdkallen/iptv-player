@@ -84,7 +84,7 @@ const safeEqual = (a, b) => {
   return crypto.timingSafeEqual(h(a), h(b));
 };
 // Pincode: na elke 5 foute pogingen een blokkade die steeds verdubbelt (1, 2, 4 … max 60 min)
-const pinGuard = { fails: 0, lockedUntil: 0, lockMin: 1 };
+const pinGuard = { fails: 0, lockedUntil: 0, lockMin: 1, pending: 0 };
 
 // Alleen verzoeken aan deze Mac zelf (tegen DNS-rebinding): Host moet een eigen adres zijn
 function ownHosts() {
@@ -302,9 +302,13 @@ async function handleApi(req, res, url) {
   const local = isLocal(req);
 
   if (p === '/api/pin' && req.method === 'POST') {
+    if (pinGuard.pending >= 3) throw httpErr(429, 'Te veel gelijktijdige pogingen');
+    pinGuard.pending++;
+    let pin;
+    try { ({ pin } = await readBody(req)); } finally { pinGuard.pending--; }
+    // Vanaf hier geen await meer: controle, vergelijking en telling gebeuren in één keer (geen race)
     const now = Date.now();
     if (now < pinGuard.lockedUntil) throw httpErr(429, `Te veel pogingen, probeer het over ${Math.ceil((pinGuard.lockedUntil - now) / 60000)} min opnieuw`);
-    const { pin } = await readBody(req);
     if (!settings.pin || !safeEqual(String(pin), settings.pin)) {
       if (++pinGuard.fails % 5 === 0) {
         pinGuard.lockedUntil = now + pinGuard.lockMin * 60000;
@@ -313,7 +317,7 @@ async function handleApi(req, res, url) {
       }
       throw httpErr(401, 'Onjuiste pincode');
     }
-    Object.assign(pinGuard, { fails: 0, lockedUntil: 0, lockMin: 1 });
+    Object.assign(pinGuard, { fails: 0, lockedUntil: 0, lockMin: 1 }); // pending blijft staan
     const s = crypto.randomBytes(24).toString('hex');
     settings.sessions = [...settings.sessions.slice(-19), { id: s, at: now }]; saveSettings();
     res.setHeader('Set-Cookie', `iptv_s=${s}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
