@@ -1,0 +1,20 @@
+{
+  "name": "iptv-player",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Eenvoudige lokale IPTV-player (Xtream Codes en M3U) voor persoonlijk gebruik",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.0",
+    "mpegts.js": "^1.7.3"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/amvdkallen/iptv-player.git"
+  }
+}

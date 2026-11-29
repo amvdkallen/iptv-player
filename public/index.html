@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IPTV-player</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📺</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Pincode (apparaat op het thuisnetwerk) -->
+  <section id="pinScreen" class="login hidden">
+    <form id="pinForm" class="card">
+      <h1>📺 IPTV-player</h1>
+      <label>Pincode<input name="pin" type="password" inputmode="numeric" autocomplete="off" autofocus></label>
+      <button type="submit" class="primary">Openen</button>
+      <p id="pinError" class="error"></p>
+    </form>
+  </section>
+
+  <!-- Inlogscherm -->
+  <section id="login" class="login hidden">
+    <form id="loginForm" class="card" autocomplete="on">
+      <h1>📺 IPTV-player</h1>
+      <div class="seg">
+        <button type="button" data-mode="xtream" class="active">Xtream Codes</button>
+        <button type="button" data-mode="m3u">M3U-link</button>
+      </div>
+      <div data-show="xtream">
+        <label>Server-URL<input name="server" placeholder="http://server.example:80" autocomplete="url"></label>
+        <label>Gebruikersnaam<input name="username" autocomplete="username"></label>
+        <label>Wachtwoord<input name="password" type="password" autocomplete="current-password"></label>
+      </div>
+      <div data-show="m3u" class="hidden">
+        <label>M3U-link<textarea name="url" rows="3" placeholder="http://.../get.php?username=...&password=...&type=m3u_plus"></textarea></label>
+        <p class="hint">Een Xtream M3U-link (get.php) wordt automatisch omgezet naar de Xtream-API, dan werken series en EPG ook.</p>
+      </div>
+      <button type="submit" class="primary">Inloggen</button>
+      <p id="loginError" class="error"></p>
+      <p class="hint">Gegevens worden alleen lokaal opgeslagen in <code>config.json</code> in de projectmap.</p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <section id="app" class="app hidden">
+    <header class="top">
+      <div class="brand">📺</div>
+      <nav class="tabs">
+        <button data-tab="live" class="active">Live</button>
+        <button data-tab="vod">Films</button>
+        <button data-tab="series">Series</button>
+        <button data-tab="fav">★ Favorieten</button>
+      </nav>
+      <input id="search" type="search" placeholder="Zoeken…  ( / )" autocomplete="off">
+      <select id="sort" class="hidden" title="Sorteren">
+        <option value="">Standaard</option>
+        <option value="added">Recent toegevoegd</option>
+        <option value="rating">Beoordeling</option>
+        <option value="year">Jaar (nieuwste eerst)</option>
+        <option value="name">Naam A–Z</option>
+      </select>
+      <div class="acct">
+        <span id="acctInfo"></span>
+        <button id="helpBtn" title="Sneltoetsen">⌨</button>
+        <button id="settingsBtn" class="localonly" title="Instellingen">⚙</button>
+        <button id="logout" class="localonly" title="Uitloggen">Uitloggen</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <aside class="cats">
+        <div class="cats-tools">
+          <input id="catFilter" type="search" placeholder="Filter categorieën…" autocomplete="off">
+          <button id="catEdit" title="Categorieën verbergen / vastzetten">✎</button>
+        </div>
+        <div id="catEditHint" class="hint hidden">📌 = bovenaan vastzetten, 👁 = tonen/verbergen. Verborgen categorieën tellen ook niet mee bij "Alle" en zoeken.</div>
+        <div id="cats"></div>
+      </aside>
+      <main class="main">
+        <div id="castBar" class="castbar hidden">
+          <span id="castText"></span><span class="spacer"></span>
+          <button id="castPause">⏯</button><button id="castStop">Stoppen met casten</button>
+        </div>
+        <div id="playerWrap" class="player hidden">
+          <div class="player-bar">
+            <strong id="nowTitle"></strong>
+            <span class="spacer"></span>
+            <button id="archiveBtn" class="hidden" title="Eerder uitgezonden programma's terugkijken">⏪ Terugkijken</button>
+            <button id="pipBtn" title="Beeld-in-beeld (P)">⧉</button>
+            <div class="dropdown">
+              <button id="castBtn" title="Casten naar een ander apparaat">📡 Casten</button>
+              <div id="castMenu" class="menu hidden"></div>
+            </div>
+            <button id="copyUrl" title="Kopieer stream-URL (bijv. voor VLC)">Kopieer URL</button>
+            <button id="closePlayer" title="Sluiten (Esc)">✕</button>
+          </div>
+          <div class="video-box">
+            <video id="video" controls playsinline x-webkit-airplay="allow"></video>
+            <div id="zapNum" class="zapnum hidden"></div>
+            <div id="nextUp" class="nextup hidden"></div>
+          </div>
+          <div id="playerMsg" class="player-msg"></div>
+          <div id="epg" class="epg"></div>
+          <div id="archive" class="archive hidden"></div>
+        </div>
+        <div id="detail" class="detail hidden"></div>
+        <div id="resume" class="resume hidden"></div>
+        <div class="statusline">
+          <div id="status" class="status"></div>
+          <div id="viewToggle" class="seg small hidden">
+            <button data-view="list" class="active">Lijst</button>
+            <button data-view="guide">Gids</button>
+          </div>
+        </div>
+        <div id="list"></div>
+        <div id="sentinel"></div>
+      </main>
+    </div>
+    <footer id="keybar" class="keybar"></footer>
+  </section>
+
+  <!-- overzicht bij ⌘ ingedrukt houden -->
+  <div id="keyOverlay" class="key-overlay hidden"></div>
+
+  <!-- Instellingen -->
+  <dialog id="settings" class="dialog">
+    <form method="dialog" class="card">
+      <h2>Instellingen</h2>
+      <label class="check"><input type="checkbox" id="lanOn"> Delen op het thuisnetwerk (iPad, andere laptop)</label>
+      <label>Pincode (4–8 cijfers)<input id="lanPin" inputmode="numeric" placeholder="nieuwe pincode" autocomplete="off"></label>
+      <p class="hint">Open op het andere apparaat: <b id="lanUrl"></b></p>
+      <p class="hint">Casten naar Chromecast of een tv werkt ook zonder dit aan te zetten: die apparaten krijgen een eigen geheime link per stream.
+        Let op: je abonnement staat waarschijnlijk maar 1 stream tegelijk toe.</p>
+      <p id="settingsMsg" class="error"></p>
+      <div class="row-btns"><button type="button" id="saveSettings" class="primary">Opslaan</button><button>Sluiten</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="help" class="dialog">
+    <form method="dialog" class="card">
+      <h2>Sneltoetsen</h2>
+      <table class="keys">
+        <tr><td>↑ / ↓</td><td>volgend / vorig kanaal (live)</td></tr>
+        <tr><td>cijfers</td><td>kanaalnummer intikken</td></tr>
+        <tr><td>⌫</td><td>terug naar vorig kanaal</td></tr>
+        <tr><td>← / →</td><td>10 s terug / vooruit (films, series)</td></tr>
+        <tr><td>spatie</td><td>pauze / afspelen</td></tr>
+        <tr><td>F</td><td>volledig scherm</td></tr>
+        <tr><td>M</td><td>geluid aan/uit</td></tr>
+        <tr><td>P</td><td>beeld-in-beeld</td></tr>
+        <tr><td>G</td><td>lijst / gids (live)</td></tr>
+        <tr><td>/</td><td>zoeken</td></tr>
+        <tr><td>Esc</td><td>speler sluiten</td></tr>
+      </table>
+      <div class="row-btns"><button>Sluiten</button></div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/hls.min.js"></script>
+  <script src="/vendor/mpegts.js"></script>
+  <script src="/app.js"></script>
+  <script>
+    // Chromecast-ondersteuning (alleen in Chrome); laadt de Google Cast-bibliotheek
+    if (/Chrome\//.test(navigator.userAgent) && !/Edg\//.test(navigator.userAgent)) {
+      window.__onGCastApiAvailable = (ok) => { if (ok && window.initCast) window.initCast(); };
+      const s = document.createElement('script');
+      s.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
+      document.head.appendChild(s);
+    }
+  </script>
+</body>
+</html>
