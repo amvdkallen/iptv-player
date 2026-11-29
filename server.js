@@ -84,7 +84,7 @@ const safeEqual = (a, b) => {
   return crypto.timingSafeEqual(h(a), h(b));
 };
 // Pincode: na elke 5 foute pogingen een blokkade die steeds verdubbelt (1, 2, 4 … max 60 min)
-const pinGuard = { fails: 0, lockedUntil: 0, lockMin: 1, pending: 0 };
+const pinGuard = { fails: 0, lockedUntil: 0, lockMin: 1 };
 
 // Alleen verzoeken aan deze Mac zelf (tegen DNS-rebinding): Host moet een eigen adres zijn
 function ownHosts() {
@@ -302,10 +302,7 @@ async function handleApi(req, res, url) {
   const local = isLocal(req);
 
   if (p === '/api/pin' && req.method === 'POST') {
-    if (pinGuard.pending >= 3) throw httpErr(429, 'Te veel gelijktijdige pogingen');
-    pinGuard.pending++;
-    let pin;
-    try { ({ pin } = await readBody(req)); } finally { pinGuard.pending--; }
+    const { pin } = await readBody(req, { limit: 1024, timeoutMs: 5000 });
     // Vanaf hier geen await meer: controle, vergelijking en telling gebeuren in één keer (geen race)
     const now = Date.now();
     if (now < pinGuard.lockedUntil) throw httpErr(429, `Te veel pogingen, probeer het over ${Math.ceil((pinGuard.lockedUntil - now) / 60000)} min opnieuw`);
@@ -317,7 +314,7 @@ async function handleApi(req, res, url) {
       }
       throw httpErr(401, 'Onjuiste pincode');
     }
-    Object.assign(pinGuard, { fails: 0, lockedUntil: 0, lockMin: 1 }); // pending blijft staan
+    Object.assign(pinGuard, { fails: 0, lockedUntil: 0, lockMin: 1 });
     const s = crypto.randomBytes(24).toString('hex');
     settings.sessions = [...settings.sessions.slice(-19), { id: s, at: now }]; saveSettings();
     res.setHeader('Set-Cookie', `iptv_s=${s}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
@@ -528,12 +525,19 @@ function json(res, data, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
-function readBody(req) {
+// Leest een JSON-body; settelt altijd (te groot, time-out, afgebroken verbinding → reject)
+function readBody(req, { limit = 1e5, timeoutMs = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    let b = '';
-    req.on('data', (d) => { b += d; if (b.length > 1e5) req.destroy(); });
-    req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch { reject(httpErr(400, 'Ongeldige JSON')); } });
-    req.on('error', reject);
+    let b = '', done = false;
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(t); fn(v); };
+    const t = setTimeout(() => { finish(reject, httpErr(408, 'Time-out')); req.destroy(); }, timeoutMs);
+    req.on('data', (d) => {
+      b += d;
+      if (b.length > limit) { finish(reject, httpErr(413, 'Te groot')); req.destroy(); }
+    });
+    req.on('end', () => { try { finish(resolve, b ? JSON.parse(b) : {}); } catch { finish(reject, httpErr(400, 'Ongeldige JSON')); } });
+    req.on('error', (e) => finish(reject, e));
+    req.on('close', () => finish(reject, httpErr(400, 'Verbinding verbroken')));
   });
 }
 function serveStatic(res, file) {
